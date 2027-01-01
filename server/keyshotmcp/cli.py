@@ -28,11 +28,13 @@ def scripts_source() -> Path:
 
 
 def dossier_par_defaut() -> Optional[Path]:
-    """Le dossier Scripts de KeyShot Studio, sous le dossier public de Windows."""
+    """Le dossier Scripts de KeyShot Studio (Windows PUBLIC ou macOS Application Support)."""
     public = os.environ.get("PUBLIC")
-    if not public:
-        return None
-    return Path(public) / "Documents" / "KeyShot Studio" / "Scripts"
+    if public:
+        return Path(public) / "Documents" / "KeyShot Studio" / "Scripts"
+    if sys.platform == "darwin":
+        return Path("/Library/Application Support/KeyShot Studio/Scripts")
+    return None
 
 
 def plan(source: Path, cible: Path) -> List[Tuple[str, Path, Path]]:

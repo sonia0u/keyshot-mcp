@@ -38,6 +38,7 @@ import os
 import secrets
 import socket
 import sys
+import threading
 import time
 import traceback
 import types
@@ -92,7 +93,13 @@ class ErreurCommande(Exception):
         self.code = code
 
 
-# --- Win32 ------------------------------------------------------------------
+# --- Win32 / macOS ----------------------------------------------------------
+
+_user32 = None
+TIMERPROC = None
+_cf = None
+_CF_TIMERPROC = None
+_CF_COMMON_MODES = None
 
 if sys.platform == "win32":
     from ctypes import wintypes
@@ -108,12 +115,26 @@ if sys.platform == "win32":
 
     def tid_courant():
         return _kernel32.GetCurrentThreadId()
-else:  # pragma: no cover - KeyShot tourne sous Windows
-    _user32 = None
-    TIMERPROC = None
+elif sys.platform == "darwin":
+    _cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    _cf.CFAbsoluteTimeGetCurrent.restype = ctypes.c_double
+    _cf.CFRunLoopGetMain.restype = ctypes.c_void_p
+    _CF_TIMERPROC = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_void_p)
+    _cf.CFRunLoopTimerCreate.argtypes = [
+        ctypes.c_void_p, ctypes.c_double, ctypes.c_double,
+        ctypes.c_ulong, ctypes.c_long, _CF_TIMERPROC, ctypes.c_void_p,
+    ]
+    _cf.CFRunLoopTimerCreate.restype = ctypes.c_void_p
+    _cf.CFRunLoopAddTimer.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p]
+    _cf.CFRunLoopTimerInvalidate.argtypes = [ctypes.c_void_p]
+    _cf.CFRelease.argtypes = [ctypes.c_void_p]
+    _CF_COMMON_MODES = ctypes.c_void_p.in_dll(_cf, "kCFRunLoopCommonModes")
 
     def tid_courant():
-        return 0
+        return threading.get_native_id()
+else:  # pragma: no cover
+    def tid_courant():
+        return threading.get_native_id() if hasattr(threading, "get_native_id") else 0
 
 
 # --- le pont ----------------------------------------------------------------
@@ -254,6 +275,8 @@ class Pont:
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         if hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
             s.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        else:
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             s.bind((HOTE, self.port_demande))
         except OSError as e:
@@ -269,12 +292,27 @@ class Pont:
         self.actif = True
         self._ecrire_fiche()
         if self.pompe:
-            self.proc = TIMERPROC(self._battement)  # référence gardée : un TIMERPROC ramassé fait planter
-            self.id_timer = _user32.SetTimer(None, 0, PERIODE_MS, self.proc)
-            if not self.id_timer:
-                erreur = ctypes.get_last_error()
+            if sys.platform == "win32":
+                self.proc = TIMERPROC(self._battement)  # référence gardée : un TIMERPROC ramassé fait planter
+                self.id_timer = _user32.SetTimer(None, 0, PERIODE_MS, self.proc)
+                if not self.id_timer:
+                    erreur = ctypes.get_last_error()
+                    self.arreter()
+                    raise ErreurCommande("minuterie", "SetTimer a échoué (erreur Windows %d)" % erreur)
+            elif sys.platform == "darwin":
+                self.proc = _CF_TIMERPROC(self._battement_macos)
+                intervalle = PERIODE_MS / 1000.0
+                maintenant = _cf.CFAbsoluteTimeGetCurrent()
+                self.id_timer = _cf.CFRunLoopTimerCreate(
+                    None, maintenant + intervalle, intervalle, 0, 0, self.proc, None
+                )
+                if not self.id_timer:
+                    self.arreter()
+                    raise ErreurCommande("minuterie", "CFRunLoopTimerCreate a échoué (macOS)")
+                _cf.CFRunLoopAddTimer(_cf.CFRunLoopGetMain(), self.id_timer, _CF_COMMON_MODES)
+            else:
                 self.arreter()
-                raise ErreurCommande("minuterie", "SetTimer a échoué (erreur Windows %d)" % erreur)
+                raise ErreurCommande("minuterie", "minuterie non supportée sur %s" % sys.platform)
         self.log.info("démarré version=%s port=%s execute_python=%s pompe=%s",
                       BRIDGE_VERSION, self.port, self.execute_python_actif, self.pompe)
 
@@ -306,7 +344,11 @@ class Pont:
 
     def arreter(self):
         if self.id_timer:
-            _user32.KillTimer(None, self.id_timer)
+            if sys.platform == "win32":
+                _user32.KillTimer(None, self.id_timer)
+            elif sys.platform == "darwin":
+                _cf.CFRunLoopTimerInvalidate(self.id_timer)
+                _cf.CFRelease(self.id_timer)
             self.id_timer = 0
         for s in (self.client, self.ecoute):
             if s is not None:
@@ -330,6 +372,9 @@ class Pont:
         self.actif = False
 
     # --- la pompe ---
+
+    def _battement_macos(self, timer, info):
+        self._battement(0, 0, 0, 0)
 
     def _battement(self, hwnd, msg, id_ev, ms):
         # Appelé par la boucle de messages de KeyShot : aucune exception ne doit en sortir.

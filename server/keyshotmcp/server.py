@@ -30,10 +30,18 @@ TRAME_MAX = 64 * 1024 * 1024
 DELAI_S = float(os.environ.get("KEYSHOT_MCP_TIMEOUT", "60"))
 VERSION_PONT_ATTENDUE = "1.1.1"
 
-MSG_LANCER = ("Pont KeyShot introuvable. Ouvrez KeyShot, puis Window > Scripting Console > Scripts > "
-              "MCP start > Run (ou, dans l'onglet Console : exec(open(r\"C:\\Users\\Public\\"
-              "Documents\\KeyShot Studio\\Scripts\\MCP start.py\", encoding=\"utf-8\").read(), "
-              "{\"__name__\": \"__main__\"}))")
+if sys.platform == "darwin":
+    MSG_LANCER = (
+        "Pont KeyShot introuvable. Ouvrez KeyShot, puis Window > Scripting Console > Scripts > "
+        "MCP start > Run (ou, dans l'onglet Console : exec(open("
+        "\"/Library/Application Support/KeyShot Studio/Scripts/MCP start.py\", encoding=\"utf-8\").read(), "
+        "{\"__name__\": \"__main__\"}))"
+    )
+else:
+    MSG_LANCER = ("Pont KeyShot introuvable. Ouvrez KeyShot, puis Window > Scripting Console > Scripts > "
+                  "MCP start > Run (ou, dans l'onglet Console : exec(open(r\"C:\\Users\\Public\\"
+                  "Documents\\KeyShot Studio\\Scripts\\MCP start.py\", encoding=\"utf-8\").read(), "
+                  "{\"__name__\": \"__main__\"}))")
 
 
 def chemin_fiche() -> str:
@@ -56,9 +64,17 @@ class ErreurPont(Exception):
 
 
 def processus_vivant(pid: int) -> bool:
-    """Le processus `pid` tourne-t-il encore ? (Windows : OpenProcess + GetExitCodeProcess)."""
+    """Le processus `pid` tourne-t-il encore ?"""
     if sys.platform != "win32":
-        return True
+        try:
+            os.kill(int(pid), 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+        except OSError:
+            return True
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.OpenProcess.restype = ctypes.c_void_p
     h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION

@@ -16,3 +16,5 @@ dev-plugin/
 dist/
 build/
 *.egg-info/
+.venv/
+AGENTS.md
