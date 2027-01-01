@@ -25,6 +25,7 @@ KeyShot peut vider l'espace de noms du script après le Run, pas celui d'un
 module. Stdlib et lux seulement.
 """
 import ast
+import atexit
 import base64
 import builtins
 import ctypes
@@ -313,6 +314,7 @@ class Pont:
             else:
                 self.arreter()
                 raise ErreurCommande("minuterie", "minuterie non supportée sur %s" % sys.platform)
+            atexit.register(self.arreter)
         self.log.info("démarré version=%s port=%s execute_python=%s pompe=%s",
                       BRIDGE_VERSION, self.port, self.execute_python_actif, self.pompe)
 
@@ -343,6 +345,10 @@ class Pont:
         os.replace(tmp, self._chemin_fiche())
 
     def arreter(self):
+        try:
+            atexit.unregister(self.arreter)
+        except Exception:
+            pass
         if self.id_timer:
             if sys.platform == "win32":
                 _user32.KillTimer(None, self.id_timer)
